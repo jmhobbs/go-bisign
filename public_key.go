@@ -15,16 +15,6 @@ type PublicKey struct {
 	key       *rsa.PublicKey
 }
 
-// string  - Authority
-// 1 byte  - Key Type
-// 1 byte  - Version
-// 2 bytes - Reserved
-// 4 bytes - Purpose
-// 4 bytes - Algorithm
-// 4 bytes - Key Length
-// 4 bytes - RSA Exponent
-// N bytes - RSA Modulus
-
 func LoadPublicKey(in io.Reader) (*PublicKey, error) {
 	pk := &PublicKey{}
 
