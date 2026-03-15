@@ -1,8 +1,9 @@
 package bisign
 
 import (
-	"bytes"
+	"crypto"
 	"crypto/rsa"
+	"crypto/sha1"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -10,69 +11,89 @@ import (
 )
 
 type PublicKey struct {
-	Authority string
-	Length    uint32
-	key       *rsa.PublicKey
+	metadata
+	key *rsa.PublicKey
 }
 
-func LoadPublicKey(in io.Reader) (*PublicKey, error) {
-	pk := &PublicKey{}
-
-	authority, err := readUntilNullByte(in)
-	if err != nil {
-		return nil, err
-	}
-	pk.Authority = string(authority)
-
-	var header struct {
-		Length   uint32
-		Type     byte
-		Version  byte
-		Reserved uint16
-		Purpose  uint32
-	}
-
-	err = binary.Read(in, binary.LittleEndian, &header)
+func NewPublicKey(in io.Reader) (*PublicKey, error) {
+	meta, length, err := loadMetadata(in)
 	if err != nil {
 		return nil, err
 	}
 
-	if header.Type != TYPE_PUBLIC {
+	if meta.Type != TYPE_PUBLIC {
 		return nil, fmt.Errorf("not a public key")
 	}
 
-	var keyHeader struct {
-		Algorithm [4]byte
-		KeyLength uint32
+	if meta.Algorithm != RSA1_ALGORITHM {
+		return nil, fmt.Errorf("unsupported algorithm: 0x%x", meta.Algorithm)
 	}
 
-	err = binary.Read(in, binary.LittleEndian, &keyHeader)
+	if meta.Purpose != PURPOSE_RSA_SIGN {
+		return nil, fmt.Errorf("unsupported key purpose: 0x%x", meta.Purpose)
+	}
+
+	if meta.KeySize/8+headersLength != length {
+		return nil, fmt.Errorf("invalid data length: %d", length)
+	}
+
+	key, err := readRsaPublicKey(in, meta.KeySize)
 	if err != nil {
 		return nil, err
 	}
 
-	if !bytes.Equal(keyHeader.Algorithm[:], RSA1_ALGORITHM) {
-		return nil, fmt.Errorf("unsupported algorithm: 0x%x", keyHeader.Algorithm)
-	}
-	pk.Length = keyHeader.KeyLength
+	return &PublicKey{
+		metadata: *meta,
+		key:      key,
+	}, nil
+}
 
-	exponent := make([]byte, 4)
-	_, err = in.Read(exponent)
+func (p *PublicKey) Write(out io.Writer) error {
+	err := p.metadata.Write(out, uint32((p.KeySize / 8)))
+	if err != nil {
+		return err
+	}
+
+	return writeRsaPublicKey(out, p.key)
+}
+
+func (p *PublicKey) Verify(data []byte, signature []byte) error {
+	hashed := sha1.Sum(data)
+	return rsa.VerifyPKCS1v15(p.key, crypto.SHA1, hashed[:], signature)
+}
+
+func readRsaPublicKey(in io.Reader, keySize uint32) (*rsa.PublicKey, error) {
+	var E uint32
+	err := binary.Read(in, binary.LittleEndian, &E)
 	if err != nil {
 		return nil, err
 	}
 
-	modulus := make([]byte, keyHeader.KeyLength/8)
-	_, err = in.Read(modulus)
+	N := make([]byte, keySize/8)
+	_, err = in.Read(N)
 	if err != nil {
 		return nil, err
 	}
+	N = reverse(N)
 
-	pk.key = &rsa.PublicKey{
-		E: int(binary.LittleEndian.Uint32(exponent)),
+	key := rsa.PublicKey{
+		E: int(E),
 		N: big.NewInt(0),
 	}
-	pk.key.N.SetBytes(modulus)
+	key.N.SetBytes(N)
 
-	return pk, nil
+	return &key, nil
+}
+
+func writeRsaPublicKey(out io.Writer, key *rsa.PublicKey) error {
+	err := binary.Write(out, binary.LittleEndian, uint32(key.E))
+	if err != nil {
+		return err
+	}
+
+	return binary.Write(
+		out,
+		binary.LittleEndian,
+		key.N.FillBytes(make([]byte, key.Size())),
+	)
 }
